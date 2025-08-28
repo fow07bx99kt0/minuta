@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Solicitação de reunião para assinatura de minuta</title>
+  <!-- TailwindCSS CDN (runtime) -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Luxon for robust timezone handling -->
+  <script src="https://cdn.jsdelivr.net/npm/luxon@3/build/global/luxon.min.js"></script>
+  <style>
+    /* Fallback font stack for a clean, corporate look */
+    body { font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, "Apple Color Emoji", "Segoe UI Emoji"; }
+    .card { box-shadow: 0 10px 30px rgba(0,0,0,0.08); }
+    .grid-auto-fit { display:grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: .75rem; }
+    .slot-btn[disabled] { opacity: .45; cursor: not-allowed; text-decoration: line-through; }
+  </style>
+</head>
+<body class="bg-slate-50 text-slate-900">
+  <div class="max-w-4xl mx-auto p-6">
+    <header class="mb-6">
+      <h1 class="text-2xl md:text-3xl font-bold tracking-tight">Solicitação de reunião para assinatura de minuta</h1>
+      <p class="text-slate-600 mt-1">Janela de agendamento: <strong>terças e quintas</strong>, das <strong>14:00</strong> às <strong>17:00</strong>, em <strong>blocos de 30 minutos</strong>. Os horários já ocupados não aparecem como disponíveis.</p>
+    </header>
+
+    <section class="card bg-white rounded-2xl p-6">
+      <!-- CONFIGURAÇÃO: ajuste os endpoints quando criar os fluxos no Power Automate (HTTP trigger) -->
+      <script>
+        // ====== CONFIGURAÇÃO ======
+        // Coloque aqui os endpoints do Power Automate (HTTP Request Trigger):
+        // 1) availabilityFlowUrl: retorna horários ocupados para a data solicitada
+        //    Espera-se GET ?date=YYYY-MM-DD&email=felipe.ribeiro@corpalms.com.br
+        //    Deve responder: { busy: ["14:00","15:30", ...] } (horas locais America/Campo_Grande)
+        // 2) requestFlowUrl: recebe o POST com os dados do formulário para iniciar a aprovação
+        //    Corpo esperado (JSON): {
+        //      cliente, empreendimento, quadra, lote, solicitanteEmail, data, hora, timezone, organizerEmail
+        //    }
+        const availabilityFlowUrl = "PASTE_YOUR_AVAILABILITY_FLOW_URL_HERE";
+        const requestFlowUrl = "PASTE_YOUR_APPROVAL_AND_BOOKING_FLOW_URL_HERE";
+      </script>
+
+      <form id="reuniaoForm" class="space-y-6" onsubmit="return false;">
+        <div class="grid md:grid-cols-2 gap-4">
+          <div>
+            <label class="block text-sm font-medium mb-1" for="cliente">Nome do cliente <span class="text-rose-600">*</span></label>
+            <input id="cliente" name="cliente" type="text" required class="w-full rounded-xl border-slate-300 focus:border-sky-500 focus:ring-sky-500" placeholder="Ex.: João Silva" />
+          </div>
+          <div>
+            <label class="block text-sm font-medium mb-1" for="empreendimento">Nome do empreendimento <span class="text-rose-600">*</span></label>
+            <input id="empreendimento" name="empreendimento" type="text" required class="w-full rounded-xl border-slate-300 focus:border-sky-500 focus:ring-sky-500" placeholder="Ex.: Residencial Jardim das Águas" />
+          </div>
+          <div>
+            <label class="block text-sm font-medium mb-1" for="quadra">Quadra <span class="text-rose-600">*</span></label>
+            <input id="quadra" name="quadra" type="text" required class="w-full rounded-xl border-slate-300 focus:border-sky-500 focus:ring-sky-500" placeholder="Ex.: QD-07" />
+          </div>
+          <div>
+            <label class="block text-sm font-medium mb-1" for="lote">Lote <span class="text-rose-600">*</span></label>
+            <input id="lote" name="lote" type="text" required class="w-full rounded-xl border-slate-300 focus:border-sky-500 focus:ring-sky-500" placeholder="Ex.: LT-12" />
+          </div>
+        </div>
+
+        <div class="grid md:grid-cols-2 gap-4">
+          <div>
+            <label class="block text-sm font-medium mb-1" for="email">E-mail do solicitante <span class="text-rose-600">*</span></label>
+            <input id="email" name="email" type="email" required class="w-full rounded-xl border-slate-300 focus:border-sky-500 focus:ring-sky-500" placeholder="seu.email@empresa.com" />
+            <p class="text-xs text-slate-500 mt-1">Será usado para enviar confirmação e convite do Teams após aprovação.</p>
+          </div>
+          <div>
+            <label class="block text-sm font-medium mb-1">Fuso horário</label>
+            <input id="tz" type="text" readonly class="w-full rounded-xl border-slate-200 bg-slate-100 text-slate-700" />
+          </div>
+        </div>
+
+        <div class="border-t pt-4">
+          <h2 class="text-lg font-semibold mb-2">Escolha a data (terças e quintas)</h2>
+          <div id="dateGrid" class="grid-auto-fit"></div>
+          <p id="dateHint" class="text-xs text-slate-500 mt-2">Mostrando as próximas 6 semanas.</p>
+        </div>
+
+        <div class="border-t pt-4">
+          <h2 class="text-lg font-semibold mb-2">Selecione o horário (14:00 – 17:00)</h2>
+          <div id="slotsGrid" class="grid-auto-fit"></div>
+          <p id="slotHint" class="text-xs text-slate-500 mt-2">Duração: 30 minutos por reunião.</p>
+        </div>
+
+        <div class="flex items-center gap-3">
+          <button id="submitBtn" class="px-5 py-2.5 rounded-xl bg-sky-600 text-white font-semibold hover:bg-sky-700 disabled:opacity-50">Enviar solicitação para aprovação</button>
+          <span id="statusMsg" class="text-sm text-slate-600"></span>
+        </div>
+
+        <!-- Banner de resultado (aprovado/recusado/indisponível/preview) -->
+        <div id="resultBanner" class="hidden mt-4 p-4 rounded-xl border text-sm"></div>
+      </form>
+    </section>
+
+    <footer class="mt-6 text-xs text-slate-500">
+      <p>Após a aprovação por <strong>felipe.ribeiro@corpalms.com.br</strong>, o convite do <strong>Microsoft Teams</strong> é criado automaticamente e os calendários são atualizados.</p>
+    </footer>
+  </div>
+
+  <script>
+    (function(){
+      const DateTime = luxon.DateTime;
+
+      // ====== Parâmetros de negócio ======
+      const TZ = 'America/Campo_Grande';
+      const BUSINESS_DAYS = [2, 4]; // 1=Mon ... 7=Sun (Luxon: weekday 1..7) -> terça(2), quinta(4)
+      const START_HOUR = 14; // 14:00
+      const END_HOUR = 17;   // 17:00 (último slot inicia 16:30)
+      const SLOT_MINUTES = 30;
+      const WEEKS_AHEAD = 6;
+      const ORGANIZER_EMAIL = 'felipe.ribeiro@corpalms.com.br';
+
+      // ====== Estado ======
+      let selectedDateISO = null; // YYYY-MM-DD
+      let selectedTime = null;    // HH:mm
+      let busyMap = {};           // { 'YYYY-MM-DD': Set(['14:00', '15:30']) }
+
+      // ====== Helpers ======
+      function fmtDateHuman(dt) {
+        const wd = ['Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb', 'Dom'][dt.weekday-1];
+        return `${wd} • ${dt.toFormat('dd/MM')}`;
+      }
+
+      function makeDateButtons() {
+        const grid = document.getElementById('dateGrid');
+        grid.innerHTML = '';
+        const today = DateTime.now().setZone(TZ).startOf('day');
+        const end = today.plus({ weeks: WEEKS_AHEAD });
+        let cursor = today;
+        while (cursor <= end) {
+          if (BUSINESS_DAYS.includes(cursor.weekday)) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'date-btn px-3 py-2 rounded-xl border border-slate-300 hover:border-sky-500 hover:text-sky-700';
+            btn.textContent = fmtDateHuman(cursor);
+            btn.dataset.iso = cursor.toISODate();
+            btn.addEventListener('click', () => selectDate(cursor.toISODate(), btn));
+            grid.appendChild(btn);
+          }
+          cursor = cursor.plus({ days: 1 });
+        }
+      }
+
+      function resetDateSelectionStyles() {
+        document.querySelectorAll('.date-btn').forEach(el => {
+          el.classList.remove('bg-sky-600','text-white','border-sky-600');
+          el.classList.add('border-slate-300');
+        });
+      }
+
+      function selectDate(iso, btnEl){
+        selectedDateISO = iso;
+        selectedTime = null;
+        resetDateSelectionStyles();
+        btnEl.classList.add('bg-sky-600','text-white','border-sky-600');
+        buildSlots();
+        fetchBusyForDate(iso);
+      }
+
+      function buildSlots() {
+        const grid = document.getElementById('slotsGrid');
+        grid.innerHTML = '';
+        if (!selectedDateISO) {
+          grid.innerHTML = '<p class="text-slate-500">Selecione uma data primeiro.</p>';
+          return;
+        }
+        const day = DateTime.fromISO(selectedDateISO, { zone: TZ });
+        const now = DateTime.now().setZone(TZ);
+        const start = day.set({ hour: START_HOUR, minute: 0, second: 0, millisecond: 0 });
+        const end = day.set({ hour: END_HOUR, minute: 0, second: 0, millisecond: 0 });
+        const busyForDay = busyMap[selectedDateISO] || new Set();
+
+        for (let t = start; t < end; t = t.plus({ minutes: SLOT_MINUTES })) {
+          const label = t.toFormat('HH:mm');
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'slot-btn px-3 py-2 rounded-xl border border-slate-300 hover:border-sky-500';
+          btn.textContent = label;
+          btn.dataset.time = label;
+
+          // Bloqueia passados se for hoje
+          if (t < now) {
+            btn.disabled = true;
+          }
+          // Bloqueia slots ocupados
+          if (busyForDay.has(label)) {
+            btn.disabled = true;
+            btn.title = 'Horário já ocupado';
+          }
+
+          btn.addEventListener('click', () => selectSlot(btn));
+          grid.appendChild(btn);
+        }
+      }
+
+      function resetSlotStyles(){
+        document.querySelectorAll('.slot-btn').forEach(el => {
+          el.classList.remove('bg-sky-600','text-white','border-sky-600');
+          el.classList.add('border-slate-300');
+        });
+      }
+
+      function selectSlot(btn){
+        if (btn.disabled) return;
+        selectedTime = btn.dataset.time;
+        resetSlotStyles();
+        btn.classList.add('bg-sky-600','text-white','border-sky-600');
+      }
+
+      async function fetchBusyForDate(isoDate){
+        // Se não houver endpoint configurado, apenas reconstrói os slots sem Busy
+        if (!availabilityFlowUrl) { buildSlots(); return; }
+        setStatus('Verificando disponibilidade...', 'pending');
+        try{
+          const url = new URL(availabilityFlowUrl);
+          url.searchParams.set('date', isoDate);
+          url.searchParams.set('email', ORGANIZER_EMAIL);
+          const res = await fetch(url.toString(), { method: 'GET' });
+          if (!res.ok) throw new Error('Falha ao consultar disponibilidade');
+          const data = await res.json();
+          const busyArr = Array.isArray(data.busy) ? data.busy : [];
+          busyMap[isoDate] = new Set(busyArr);
+          buildSlots();
+          setStatus('Disponibilidade atualizada.', 'ok');
+        } catch(err){
+          console.error(err);
+          setStatus('Não foi possível verificar disponibilidade agora. Tente novamente mais tarde.', 'error');
+          busyMap[isoDate] = new Set();
+          buildSlots();
+        }
+      }
+
+      function setStatus(msg, type){
+        const el = document.getElementById('statusMsg');
+        el.textContent = msg || '';
+        el.className = 'text-sm ' + (type==='error' ? 'text-rose-600' : type==='ok' ? 'text-emerald-600' : 'text-slate-600');
+      }
+
+      function showBanner(kind, data){
+        const el = document.getElementById('resultBanner');
+        if (!el) return;
+        let classes = 'bg-slate-50 border-slate-300 text-slate-800';
+        let title = 'Status';
+        let body = '';
+        if (kind === 'aprovado') {
+          classes = 'bg-emerald-50 border-emerald-300 text-emerald-800';
+          title = 'Solicitação aprovada!';
+          body = `Reunião confirmada para <b>${data?.data || ''} ${data?.hora || ''}</b> (30 min).` +
+                 (data?.joinUrl ? ` <a class="underline" href="${data.joinUrl}" target="_blank">Abrir link do Teams</a>.` : '');
+        } else if (kind === 'recusado') {
+          classes = 'bg-rose-50 border-rose-300 text-rose-800';
+          title = 'Solicitação recusada';
+          body = `Motivo: <i>${data?.motivo || 'não informado'}</i>.`;
+        } else if (kind === 'indisponivel') {
+          classes = 'bg-amber-50 border-amber-300 text-amber-800';
+          title = 'Horário indisponível';
+          body = 'O horário escolhido foi ocupado durante o processo. Selecione outro slot.';
+        } else if (kind === 'preview') {
+          classes = 'bg-sky-50 border-sky-300 text-sky-800';
+          title = 'Pré-visualização (sem endpoint configurado)';
+          body = 'O fluxo ainda não está conectado. Após colar as URLs dos fluxos, a aprovação e o agendamento ocorrerão automaticamente.';
+        }
+        el.className = `mt-4 p-4 rounded-xl border text-sm ${classes}`;
+        el.innerHTML = `<div class="font-semibold">${title}</div><div class="mt-1">${body}</div>`;
+        el.classList.remove('hidden');
+      }
+
+      async function submitForm(){
+        const btn = document.getElementById('submitBtn');
+        const cliente = document.getElementById('cliente').value.trim();
+        const empreendimento = document.getElementById('empreendimento').value.trim();
+        const quadra = document.getElementById('quadra').value.trim();
+        const lote = document.getElementById('lote').value.trim();
+        const solicitanteEmail = document.getElementById('email').value.trim();
+
+        if (!cliente || !empreendimento || !quadra || !lote) { setStatus('Preencha todos os campos obrigatórios.', 'error'); return; }
+        if (!solicitanteEmail) { setStatus('Informe um e-mail válido para receber a confirmação.', 'error'); return; }
+        if (!selectedDateISO) { setStatus('Selecione a data da reunião (terças ou quintas).', 'error'); return; }
+        if (!selectedTime) { setStatus('Selecione um horário disponível.', 'error'); return; }
+
+        const payload = {
+          cliente,
+          empreendimento,
+          quadra,
+          lote,
+          solicitanteEmail,
+          data: selectedDateISO,
+          hora: selectedTime,
+          timezone: TZ,
+          organizerEmail: ORGANIZER_EMAIL
+        };
+
+        if (!requestFlowUrl) {
+          setStatus('Pré-visualização: sem endpoint configurado. Cole os endpoints no topo do arquivo.', 'ok');
+          console.log('PAYLOAD_SIMULADO', payload);
+          showBanner('preview');
+          return;
+        }
+
+        try{
+          btn.disabled = true;
+          setStatus('Enviando para aprovação...', 'pending');
+          const res = await fetch(requestFlowUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+          });
+          if (!res.ok) throw new Error('Falha ao enviar solicitação');
+          const data = await res.json().catch(() => ({}));
+          // Trata respostas padronizadas do fluxo
+          if (data && data.status) {
+            if (data.status === 'aprovado') {
+              showBanner('aprovado', { data: payload.data, hora: payload.hora, joinUrl: data.joinUrl });
+              setStatus('Solicitação aprovada. Convite sendo enviado.', 'ok');
+            } else if (data.status === 'recusado') {
+              showBanner('recusado', { motivo: data.motivo });
+              setStatus('Solicitação recusada pelo aprovador.', 'error');
+            } else if (data.status === 'indisponivel') {
+              showBanner('indisponivel');
+              setStatus('Horário indisponível. Escolha outro slot.', 'error');
+            } else {
+              setStatus('Solicitação enviada. Aguardar retorno por e-mail.', 'ok');
+            }
+          } else {
+            setStatus('Solicitação enviada. Aguardar retorno por e-mail.', 'ok');
+          }
+          // Reset soft após envio
+          selectedDateISO = null; selectedTime = null; busyMap = {};
+          document.getElementById('reuniaoForm').reset();
+          document.getElementById('slotsGrid').innerHTML = '';
+          resetDateSelectionStyles();
+        } catch(err){
+          console.error(err);
+          setStatus('Não foi possível enviar agora. Verifique sua conexão e tente novamente.', 'error');
+        } finally {
+          btn.disabled = false;
+        }
+      }
+
+      function hydrateTZ(){
+        document.getElementById('tz').value = TZ;
+      }
+
+      // Boot
+      hydrateTZ();
+      makeDateButtons();
+      document.getElementById('submitBtn').addEventListener('click', submitForm);
+    })();
+  </script>
+</body>
+</html>
